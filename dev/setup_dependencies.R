@@ -10,22 +10,12 @@
 
 local({
   required_packages <- c(
-    # Local structured LLM interface
     "ellmer",
-
-    # Ollama HTTP and process management
     "httr2",
     "processx",
-
-    # Deterministic source processing and column selection
-    "tibble",
-    "dplyr",
-    "purrr",
-    "tidyselect",
-    "rlang",
-
-    # JSON payloads and serialization
-    "jsonlite"
+    "tidyverse",
+    "jsonlite",
+    "testthat"
   )
 
   available <- vapply(

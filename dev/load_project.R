@@ -1,57 +1,37 @@
-
-# Loader for experimentation at this point. This will go away once it's in a package
-
-packages_script <- here::here("R/setup_dependencies.R")
-this_script <- here::here("R/load_project.R")
-
-source(packages_script)
+# dev/load_project.R
+#
+# Run from the ChatVPD repository root:
+# source("dev/load_project.R")
 
 function_files <- c(
-  # Existing utilities and Ollama infrastructure
+  # Shared helpers and source processing
   "R/utils.R",
-  "R/ollama/config.R",
-  "R/ollama/ollama_api.R",
-  "R/ollama/ollama_service.R",
-  "R/ollama/ollama_models.R",
-  "R/ollama/ollama_installation.R",
-  "R/ollama/system_check.R",
+  "R/validation.R",
+  "R/source_normalization.R",
 
-  # MDSS Files
-  "R/MDSS/partially_structured_json.R",
-  "R/MDSS/exposure_payload.R",
-  "R/MDSS/mdss_wrappers.R",
-
-
-  # Reconciliation infrastructure - partially structured -> structured
-  "R/reconciliation/reconciliation_schema.R",
-  "R/reconciliation/reconciliation_prompt.R",
-  "R/reconciliation/reconciliation_chat.R",
-  "R/reconciliation/reconciliation_validate.R",
-  "R/reconciliation/reconciliation_single.R",
-  "R/reconciliation/reconciliation_batch.R",
-  "R/reconciliation/reconciliation_tidy.R",
-  
-  # Narrative extraction
-  "R/extraction_specifications_legacy/extraction_spec.R",
-  "R/extraction/extraction_schema.R",
-  "R/extraction/extraction_prompt.R",
-  "R/extraction/event_food_schema.R",
-  "R/extraction/event_food_prompt.R",
-
-  # Wrappers
-  "R/workflows/process_exposures.R"
+  # Local Ollama infrastructure
+  "R/config.R",
+  "R/ollama_api.R",
+  "R/ollama_installation.R",
+  "R/ollama_models.R",
+  "R/ollama_service.R",
+  "R/system_check.R"
 )
 
+missing_files <- function_files[!file.exists(function_files)]
 
-
-for (file in function_files) {
-  file_path <- here::here(file)
-
-  if (!file.exists(file_path)) {
-    stop("Missing project file: ", file_path, call. = FALSE)
-  }
-
-  source(file_path, local = globalenv())
+if (length(missing_files) > 0L) {
+  stop(
+    "Missing project files. Run from the ChatVPD repository root:\n  ",
+    paste(missing_files, collapse = "\n  "),
+    call. = FALSE
+  )
 }
 
-message("All listed project scripts have been sourced.")
+for (file in function_files) {
+  source(file)
+}
+
+rm(function_files, missing_files, file)
+
+message("ChatVPD development functions loaded.")

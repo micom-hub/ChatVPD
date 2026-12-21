@@ -1,55 +1,74 @@
-here::i_am("R/setup_dependencies.R")
-# run this once while setting up the project on a new computer
-
-# httr2 needed to send requests to local ollama
-# processx for starting and managing ollama process
-# setup_dependencies.R
+# dev/setup_dependencies.R
 #
-# Run this script once when setting up the project on a new computer.
-# It installs only the R packages needed by the initial Ollama management
-# layer.
+# Explicit development setup.
+# Source this file when preparing a new R environment.
+#
+# Installing packages requires internet access.
+# Packages are not attached to the search path.
 
-required_packages <- c(
-  # admin
-  "here",
-  # llm interface
-  "ellmer",
-  "vitals",
+#@TODO CH replace this with a renv lock once we've settled on dependencies
 
-  # ollama process management
-  "httr2",
-  "processx",
+local({
+  required_packages <- c(
+    # Local structured LLM interface
+    "ellmer",
 
-  # processing
-  "tidyverse",
-  "tidymodels",
-  "tidyselect",
-  "jsonlite",
-  "rlang",
-  "cli"
-)
+    # Ollama HTTP and process management
+    "httr2",
+    "processx",
 
-installed_packages <- rownames(utils::installed.packages())
+    # Deterministic source processing and column selection
+    "tibble",
+    "dplyr",
+    "purrr",
+    "tidyselect",
+    "rlang",
 
-missing_packages <- setdiff(
-  required_packages,
-  installed_packages
-)
-
-if (length(missing_packages) == 0L) {
-  message("All required R packages are already installed.")
-} else {
-  message(
-    "Installing missing R packages: ",
-    paste(missing_packages, collapse = ", ")
+    # JSON payloads and serialization
+    "jsonlite"
   )
 
-  install.packages(
-    missing_packages,
-    repos = "https://cloud.r-project.org"
+  available <- vapply(
+    required_packages,
+    requireNamespace,
+    quietly = TRUE,
+    FUN.VALUE = logical(1)
   )
-}
 
-invisible(lapply(required_packages, library, character.only = T))
+  missing_packages <- required_packages[!available]
 
-message("R dependency setup is complete.")
+  if (length(missing_packages) > 0L) {
+    message(
+      "Installing missing packages: ",
+      paste(missing_packages, collapse = ", ")
+    )
+
+    utils::install.packages(
+      missing_packages,
+      repos = "https://cloud.r-project.org"
+    )
+  } else {
+    message("All required packages are available.")
+  }
+
+  # Confirm that installation succeeded and namespaces can be loaded.
+  available <- vapply(
+    required_packages,
+    requireNamespace,
+    quietly = TRUE,
+    FUN.VALUE = logical(1)
+  )
+
+  unavailable_packages <- required_packages[!available]
+
+  if (length(unavailable_packages) > 0L) {
+    stop(
+      "Required packages remain unavailable:\n  ",
+      paste(unavailable_packages, collapse = "\n  "),
+      "\nReview installation messages before loading the project.",
+      call. = FALSE
+    )
+  }
+
+  message("ChatVPD dependency setup is complete. No packages were attached.")
+})

@@ -1,5 +1,3 @@
-here::i_am("R/ollama/config.R")
-
 # Defines how the repo connects to Ollama
 #
 # Ollama API intro documentation: https://docs.ollama.com/api/introduction
@@ -15,7 +13,7 @@ here::i_am("R/ollama/config.R")
 #' @param request_timeout default timeout for short API requests (sec)
 #' @param download_timeout Timeout for model downloads (sec)
 #'
-#' @return A list with the class `foodtextllm_config`
+#' @return A list with the class `vpdllm_config`
 ollama_config <- function(
   base_url = "http://127.0.0.1:11434",
   request_timeout = 10,
@@ -43,7 +41,7 @@ ollama_config <- function(
   )
 
   # assign it this class so
-  class(config) <- "foodtextllm_config"
+  class(config) <- "vpdllm_config"
 
   config
 }

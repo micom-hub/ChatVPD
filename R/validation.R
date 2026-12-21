@@ -73,9 +73,9 @@ validate_local_ollama_url <- function(base_url) {
   base_url
 }
 
-# check that config is foodtextllm_config class (therefore created with ollama_config())
+# check that config is vpdllm_config class (therefore created with ollama_config())
 validate_config <- function(config) {
-  if (!inherits(config, "foodtextllm_config")) {
+  if (!inherits(config, "vpdllm_config")) {
     stop(
       "`config` must be created with `ollama_config()`.",
       call. = FALSE

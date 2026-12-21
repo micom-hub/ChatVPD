@@ -1,0 +1,23 @@
+# dev/run_tests.R
+#
+# Runs all the testthat tests in summary mode
+
+if (!requireNamespace("testthat", quietly = TRUE)) {
+  stop(
+    "Install development dependencies first:\n",
+    "source('dev/setup_dependencies.R')",
+    call. = FALSE
+  )
+}
+
+if (!dir.exists("tests/testthat")) {
+  stop(
+    "Run this script from the ChatVPD repository root.",
+    call. = FALSE
+  )
+}
+
+testthat::test_dir(
+  path = "tests/testthat",
+  reporter = "summary"
+)

@@ -220,6 +220,16 @@ compact_nulls <- function(x) {
 # =========================================================================
 # Date parsing
 # =========================================================================
+# Normalize one complete source date to YYYY-MM-DD.
+#
+# Supported text formats:
+# - YYYY-MM-DD
+# - M/D/YYYY or MM/DD/YYYY
+#
+# Unsupported or invalid dates return NA_character_.
+# Two-digit years, timestamps, partial dates, and relative dates are
+# deliberately unsupported. Preserve original text separately.
+
 parse_source_date <- function(value) {
   value <- normalize_text_value(value)
 
@@ -227,33 +237,35 @@ parse_source_date <- function(value) {
     return(NA_character_)
   }
 
-  date_formats <- c(
-    "%m/%d/%Y",
-    "%Y-%m-%d",
-    "%m/%d/%y"
-  )
+  if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", value)) {
+    canonical <- value
+  } else if (grepl("^[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}$", value)) {
+    parts <- as.integer(strsplit(value, "/", fixed = TRUE)[[1]])
 
-  for (date_format in date_formats) {
-    parsed_date <- suppressWarnings(
-      as.Date(
-        value,
-        format = date_format
-      )
+    canonical <- sprintf(
+      "%04d-%02d-%02d",
+      parts[[3]],
+      parts[[1]],
+      parts[[2]]
     )
-
-    if (!is.na(parsed_date)) {
-      return(
-        base::format(
-          parsed_date,
-          format = "%Y-%m-%d"
-        )
-      )
-    }
+  } else {
+    return(NA_character_)
   }
 
-  # The original date text remains available elsewhere. This function
-  # returns only a confidently normalized date.
-  NA_character_
+  parsed <- suppressWarnings(
+    as.Date(canonical, format = "%Y-%m-%d")
+  )
+
+  if (is.na(parsed)) {
+    return(NA_character_)
+  }
+
+  # Round-trip validation prevents acceptance of normalized invalid dates.
+  if (!identical(format(parsed, "%Y-%m-%d"), canonical)) {
+    return(NA_character_)
+  }
+
+  canonical
 }
 
 # =========================================================================
@@ -394,143 +406,86 @@ parse_multivalue_cell <- function(value) {
   )
 }
 
+# Align parallel source fields by explicit source index.
+#
+# All populated fields must use the same structure:
+# - all indexed: align by explicit index;
+# - all unindexed: create one record at index 0.
+#
+# Missing fields do not affect this determination.
+# Missing roles are omitted from individual output records.
+
 align_indexed_fields <- function(values_by_role) {
-  if (
-    !is.list(values_by_role) ||
-      is.null(names(values_by_role)) ||
-      anyNA(names(values_by_role)) ||
-      any(!nzchar(names(values_by_role))) ||
-      anyDuplicated(names(values_by_role))
-  ) {
+  valid_names <- is.list(values_by_role) &&
+    !is.data.frame(values_by_role) &&
+    !is.null(names(values_by_role)) &&
+    !anyNA(names(values_by_role)) &&
+    all(nzchar(trimws(names(values_by_role)))) &&
+    !anyDuplicated(names(values_by_role))
+
+  if (!valid_names) {
     stop(
-      paste0(
-        "`values_by_role` must be a named list with unique, ",
-        "nonempty names."
-      ),
+      "`values_by_role` must be a named list with unique, ",
+      "nonempty role names.",
       call. = FALSE
     )
   }
 
-  role_names <- names(values_by_role)
-
-  parsed_by_role <- vector(
-    mode = "list",
-    length = length(values_by_role)
-  )
-
-  names(parsed_by_role) <- role_names
-
-  for (role_index in seq_along(values_by_role)) {
-    role_name <- role_names[[role_index]]
-
-    parsed <- parse_indexed_values(
-      values_by_role[[role_index]]
+  if ("source_index" %in% names(values_by_role)) {
+    stop(
+      "`source_index` is reserved and cannot be used as a role name.",
+      call. = FALSE
     )
-
-    if (anyNA(parsed$source_index)) {
-      stop(
-        paste0(
-          "Role `",
-          role_name,
-          "` produced a missing source index."
-        ),
-        call. = FALSE
-      )
-    }
-
-    if (anyDuplicated(parsed$source_index)) {
-      duplicated_indices <- unique(
-        parsed$source_index[
-          duplicated(parsed$source_index)
-        ]
-      )
-
-      stop(
-        paste0(
-          "Role `",
-          role_name,
-          "` contains duplicated source indexes: ",
-          paste(
-            duplicated_indices,
-            collapse = ", "
-          ),
-          "."
-        ),
-        call. = FALSE
-      )
-    }
-
-    parsed_by_role[[role_index]] <- parsed
   }
 
-  all_indices <- unique(
-    unlist(
-      lapply(
-        parsed_by_role,
-        function(parsed) {
-          parsed$source_index
-        }
-      ),
-      use.names = FALSE
-    )
+  parsed_by_role <- lapply(
+    values_by_role,
+    parse_indexed_values
   )
 
-  if (length(all_indices) == 0L) {
+  populated <- vapply(
+    parsed_by_role,
+    function(x) nrow(x) > 0L,
+    logical(1)
+  )
+
+  if (!any(populated)) {
     return(list())
   }
 
-  # source_index is already an integer, so no additional coercion is needed.
-  all_indices <- sort(
-    all_indices,
-    na.last = NA
+  indexed <- vapply(
+    parsed_by_role[populated],
+    function(x) all(x$was_indexed),
+    logical(1)
   )
 
-  aligned_records <- vector(
-    mode = "list",
-    length = length(all_indices)
-  )
-
-  for (index_position in seq_along(all_indices)) {
-    current_index <- all_indices[[index_position]]
-
-    aligned_record <- list(
-      source_index = current_index
+  if (any(indexed) && !all(indexed)) {
+    stop(
+      "Populated roles mix indexed and unindexed values. ",
+      "Their linkage cannot be determined safely.",
+      call. = FALSE
     )
-
-    for (role_name in role_names) {
-      parsed_role <- parsed_by_role[[role_name]]
-
-      matches <- which(
-        parsed_role$source_index == current_index
-      )
-
-      if (length(matches) == 0L) {
-        aligned_record[[role_name]] <- NULL
-        next
-      }
-
-      if (length(matches) > 1L) {
-        stop(
-          paste0(
-            "Role `",
-            role_name,
-            "` contains more than one value at source index ",
-            current_index,
-            "."
-          ),
-          call. = FALSE
-        )
-      }
-
-      aligned_record[[role_name]] <-
-        parsed_role$value[[matches[[1]]]]
-    }
-
-    aligned_records[[index_position]] <-
-      aligned_record
   }
 
-  aligned_records
+  all_indices <- sort(unique(unlist(
+    lapply(parsed_by_role, function(x) x$source_index),
+    use.names = FALSE
+  )))
+
+  lapply(all_indices, function(index) {
+    record <- list(source_index = index)
+
+    for (role in names(parsed_by_role)) {
+      parsed <- parsed_by_role[[role]]
+      position <- match(index, parsed$source_index)
+
+      if (!is.na(position)) {
+        record[[role]] <- parsed$value[[position]]
+      }
+    }
+
+    record
+  })
 }
 
 

@@ -17,7 +17,14 @@ if (!dir.exists("tests/testthat")) {
   )
 }
 
+# If true, runs ollama tests as well
+Sys.setenv(CHATVPD_TEST_OLLAMA = "true")
+
+
 testthat::test_dir(
   path = "tests/testthat",
   reporter = "summary"
 )
+
+# Can run this after
+Sys.unsetenv("CHATVPD_TEST_OLLAMA")

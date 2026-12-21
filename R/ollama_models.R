@@ -4,56 +4,89 @@
 ollama_model_list <- function(config = ollama_config()) {
   config <- validate_config(config)
 
-  # from Ollama website:
   response <- ollama_api_request(
     path = "/api/tags",
     method = "GET",
     config = config
   )
 
-  #jsonify it
-  response_body <- ollama_api_json(
-    response,
-    simplify = FALSE
-  )
+  body <- ollama_api_json(response, simplify = FALSE)
 
-  models <- response_body$models %||% list()
-
-  if (length(models) == 0L) {
-    return(
-      data.frame(
-        name = character(),
-        size_bytes = numeric(),
-        size_display = character(),
-        modified_at = character(),
-        stringsAsFactors = FALSE
-      )
+  if (
+    !is.list(body) ||
+      !"models" %in% names(body) ||
+      !is.list(body$models)
+  ) {
+    stop(
+      "The local Ollama API returned an invalid model list.",
+      call. = FALSE
     )
   }
 
-  model_rows <- lapply(
-    models,
-    function(model) {
-      size_bytes <- as.numeric(
-        model$size %||% NA_real_
-      )
-
-      data.frame(
-        name = as.character(
-          model$name %||% NA_character_
-        ),
-        size_bytes = size_bytes,
-        size_display = format_bytes(size_bytes),
-        modified_at = as.character(
-          model$modified_at %||% NA_character_
-        ),
-        stringsAsFactors = FALSE
-      )
-    }
+  empty_result <- data.frame(
+    name = character(),
+    digest = character(),
+    size_display = character(),
+    modified_at = character(),
+    stringsAsFactors = FALSE
   )
 
-  # return a row for each model, bound
-  do.call(rbind, model_rows)
+  if (length(body$models) == 0L) {
+    return(empty_result)
+  }
+
+  rows <- lapply(body$models, function(model) {
+    if (!is.list(model) || !is_one_string(model$name)) {
+      stop(
+        "The model list contains an invalid model entry.",
+        call. = FALSE
+      )
+    }
+
+    optional_text <- function(x) {
+      if (is.null(x)) {
+        return(NA_character_)
+      }
+
+      if (!is.character(x) || length(x) != 1L) {
+        stop(
+          "The model list contains an invalid metadata field.",
+          call. = FALSE
+        )
+      }
+
+      x
+    }
+
+    size <- model$size
+
+    if (is.null(size)) {
+      size <- NA_real_
+    } else if (
+      !is.numeric(size) ||
+        length(size) != 1L ||
+        is.na(size) ||
+        !is.finite(size) ||
+        size < 0
+    ) {
+      stop(
+        "The model list contains an invalid model size.",
+        call. = FALSE
+      )
+    }
+
+    data.frame(
+      name = model$name,
+      digest = optional_text(model$digest),
+      size_display = format_bytes(size),
+      modified_at = optional_text(model$modified_at),
+      stringsAsFactors = FALSE
+    )
+  })
+
+  result <- do.call(rbind, rows)
+  rownames(result) <- NULL
+  result
 }
 
 
@@ -83,7 +116,7 @@ ollama_model_pull <- function(
   model <- validate_model_name(model)
 
   # check confirm
-  if (confirm_download) {
+  if (isTRUE(confirm_download)) {
     stop(
       paste0(
         "Downloading a model requires internet access and may use ",
@@ -167,12 +200,10 @@ ollama_model_remove <- function(
   config <- validate_config(config)
   model <- validate_model_name(model)
 
-  if (!confirm_removal) {
+  if (!isTRUE(confirm_removal)) {
     stop(
-      paste0(
-        "Model removal is permanent. Run the function again with ",
-        "`confirm_removal = TRUE` to proceed."
-      ),
+      "Model removal is permanent. Run again with ",
+      "`confirm_removal = TRUE` to proceed.",
       call. = FALSE
     )
   }
@@ -182,14 +213,18 @@ ollama_model_remove <- function(
     return(invisible(FALSE))
   }
 
-  ollama_api_request(
+  response <- ollama_api_request(
     path = "/api/delete",
     method = "DELETE",
     body = list(model = model),
     config = config
   )
 
-  message("Removed model: ", model)
+  # Some successful deletion responses have no body.
+  if (nzchar(trimws(httr2::resp_body_string(response)))) {
+    ollama_api_json(response, simplify = FALSE)
+  }
 
+  message("Removed model: ", model)
   invisible(TRUE)
 }

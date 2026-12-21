@@ -3,17 +3,18 @@
 # We create an environment to store info about the Ollama process started by the R session, but not to store narratives, prompts, or responses
 
 # Set the ollama process environemnt and start it null -----
-.ollama_process_state <- new.env(parent = emptyenv())
-.ollama_process_state$process <- NULL
-.ollama_process_state$stdout_file <- NULL
-.ollama_process_state$stderr_file <- NULL
+if (!exists(".ollama_process_state", inherits = FALSE)) {
+  .ollama_process_state <- new.env(parent = emptyenv())
+  .ollama_process_state$process <- NULL
+  .ollama_process_state$stdout_file <- NULL
+  .ollama_process_state$stderr_file <- NULL
+}
 
 # Functions to check Ollama status -------
 # Check the status of a config object
 ollama_status <- function(config = ollama_config()) {
   config <- validate_config(config)
 
-  # Find the executable
   executable <- ollama_executable()
   reachable <- FALSE
   version <- NA_character_
@@ -21,39 +22,33 @@ ollama_status <- function(config = ollama_config()) {
 
   tryCatch(
     {
-      # request the version
       response <- ollama_api_request(
         path = "/api/version",
         method = "GET",
         config = config,
-        timeout = 2
+        timeout = min(2, config$request_timeout)
       )
 
-      # format as JSON
-      response_body <- ollama_api_json(
-        response,
-        simplify = FALSE
-      )
+      body <- ollama_api_json(response, simplify = FALSE)
 
-      # If it works, it was reachable!
+      if (!is.list(body) || !is_one_string(body$version)) {
+        stop(
+          "The local endpoint returned invalid Ollama version metadata.",
+          call. = FALSE
+        )
+      }
+
       reachable <- TRUE
-      version <- as.character(
-        response_body$version %||% NA_character_
-      )
+      version <- body$version
     },
     error = function(error) {
       error_message <<- conditionMessage(error)
     }
   )
 
-  # Export status info
   result <- list(
     installed = nzchar(executable),
-    executable = if (nzchar(executable)) {
-      executable
-    } else {
-      NA_character_
-    },
+    executable = if (nzchar(executable)) executable else NA_character_,
     reachable = reachable,
     base_url = config$base_url,
     version = version,
@@ -61,13 +56,12 @@ ollama_status <- function(config = ollama_config()) {
   )
 
   class(result) <- "ollama_status"
-
   result
 }
 
 # Helper to extract list and print it nicely
 # print.ollama_status(ollama_status())
-print.ollama_status <- function(x = ollama_status(), ...) {
+print.ollama_status <- function(x, ...) {
   cat("Local Ollama status\n")
   cat("-------------------\n")
   cat(
@@ -100,159 +94,133 @@ ollama_start <- function(
   config = ollama_config(),
   wait_seconds = 20
 ) {
-  # validate inputs -----
   config <- validate_config(config)
-  wait_seconds <- validate_positive_number(
-    wait_seconds,
-    "wait_seconds"
-  )
-  # Handle some cases of ollama already running or not findable -----
+  wait_seconds <- validate_positive_number(wait_seconds, "wait_seconds")
 
-  # Check the config current status
-  current_status <- ollama_status(config)
+  status <- ollama_status(config)
 
-  # if it is reachable, then ollama is running
-  if (current_status$reachable) {
+  if (status$reachable) {
     message("Ollama is already running.")
-    message("If believe this is erroneous, run...  ")
-    message(" ")
-    message("   ollama_restart(confirm = TRUE)")
-    message(" ")
-    message("...t o clear stale ollama processes")
-
-    return(invisible(current_status))
+    return(invisible(status))
   }
 
-  # find executable path
   executable <- ollama_executable()
 
-  # if no executable found, provide some guidance
   if (!nzchar(executable)) {
     stop(
-      paste0(
-        "The Ollama executable could not be found. ",
-        "Run `ollama_installation_help()` for guidance."
-      ),
+      "The Ollama executable could not be found. ",
+      "Run `ollama_installation_help()` for guidance.",
       call. = FALSE
     )
   }
-  # null unless already initialized
-  existing_process <- .ollama_process_state$process
 
-  # if this isn't null, but also isn't reachable, then R started ollama, but it can't connect to the api
-  if (
-    !is.null(existing_process) &&
-      existing_process$is_alive()
-  ) {
+  existing <- .ollama_process_state$process
+
+  if (!is.null(existing) && existing$is_alive()) {
     stop(
-      paste0(
-        "This R session already started an Ollama process, ",
-        "but its API is not responding."
-      ),
+      "This R session already owns an Ollama process, ",
+      "but its API is not responding. Inspect its logs or stop it first.",
       call. = FALSE
     )
   }
 
-  #
-
-  # Some environment set-up to pass to processx -----
-  # Create some logs in R's temp dir
-  stdout_file <- tempfile(
-    pattern = "ollama-stdout-",
-    fileext = ".log"
-  )
-
-  stderr_file <- tempfile(
-    pattern = "ollama-stderr-",
-    fileext = ".log"
-  )
-
-  # Ollama expects OLLAMA_HOST as 127.0.0.1:11434 rather than
-  # a full URL.
-
-  # drop the http:// from the base url
-  ollama_host <- sub(
+  process_environment <- Sys.getenv()
+  process_environment[["OLLAMA_HOST"]] <- sub(
     "^http://",
     "",
     config$base_url
   )
 
-  # Instantiate process environment, and add ollama host url
-  process_environment <- Sys.getenv()
-  process_environment[["OLLAMA_HOST"]] <- ollama_host
-  #ollama explicitly looks for $HOME, make sure it is present
-  # use processx to start the executable,
-  home_directory <- process_environment[["HOME"]]
-  if (
-    is.null(home_directory) ||
-      length(home_directory) != 1L ||
-      is.na(home_directory) ||
-      !nzchar(home_directory)
-  ) {
+  home_directory <- Sys.getenv("HOME", unset = "")
+
+  if (!nzchar(home_directory)) {
+    home_directory <- path.expand("~")
+  }
+
+  if (!nzchar(home_directory) || !dir.exists(home_directory)) {
     stop(
-      paste0(
-        "Ollama cannot be started because the HOME environment variable ",
-        "is not defined in this R session."
-      ),
+      "An existing home directory is required to start Ollama.",
       call. = FALSE
     )
   }
 
-  if (!dir.exists(home_directory)) {
-    stop(
-      paste0(
-        "The HOME environment variable does not identify an existing ",
-        "directory:\n",
-        home_directory
-      ),
-      call. = FALSE
-    )
-  }
+  process_environment[["HOME"]] <- home_directory
 
-  # Initiate the process with processx -------
+  stdout_file <- tempfile("ollama-stdout-", fileext = ".log")
+  stderr_file <- tempfile("ollama-stderr-", fileext = ".log")
+
   process <- processx::process$new(
     command = executable,
     args = "serve",
-    stdout = stdout_file, # pair out / err files
+    stdout = stdout_file,
     stderr = stderr_file,
-    cleanup = TRUE, #if R session exits, end the process
+    cleanup = TRUE,
     env = process_environment
-  ) #give ollama access to OLLAMA_HOST
+  )
 
-  # set process state env vars for tracking
   .ollama_process_state$process <- process
   .ollama_process_state$stdout_file <- stdout_file
   .ollama_process_state$stderr_file <- stderr_file
 
-  # set up a check to see when it opens, and kill if not within timelimit
+  ready <- FALSE
+
+  on.exit(
+    {
+      if (!ready) {
+        cleanup_error <- tryCatch(
+          {
+            if (process$is_alive()) {
+              process$kill()
+              process$wait(timeout = 5000)
+            }
+
+            if (process$is_alive()) {
+              stop("The process is still running.")
+            }
+
+            NULL
+          },
+          error = function(error) conditionMessage(error)
+        )
+
+        if (is.null(cleanup_error)) {
+          .ollama_process_state$process <- NULL
+        } else {
+          warning(
+            "Startup failed and process cleanup was unsuccessful. ",
+            "The process handle was retained; inspect `ollama_log_files()`.",
+            call. = FALSE
+          )
+        }
+      }
+    },
+    add = TRUE
+  )
+
   deadline <- Sys.time() + wait_seconds
 
   repeat {
-    # check the status
-    status <- ollama_status(config)
-
-    if (status$reachable) {
-      message("The local Ollama service is ready.")
-      return(invisible(status))
-    }
-
     if (!process$is_alive()) {
       stop(
-        paste0(
-          "Ollama stopped before becoming ready. ",
-          "Run `ollama_log_files()` to locate its service logs."
-        ),
+        "Ollama stopped before becoming ready. ",
+        "Use `ollama_log_files()` to locate its logs.",
         call. = FALSE
       )
     }
 
+    status <- ollama_status(config)
+
+    if (status$reachable && process$is_alive()) {
+      ready <- TRUE
+      message("The local Ollama service is ready.")
+      return(invisible(status))
+    }
+
     if (Sys.time() >= deadline) {
       stop(
-        paste0(
-          "Ollama did not become ready within ",
-          wait_seconds,
-          " seconds. Run `ollama_log_files()` for details."
-        ),
+        "Ollama did not become ready within ",
+        wait_seconds,
+        " seconds. Use `ollama_log_files()` to locate its logs.",
         call. = FALSE
       )
     }
@@ -266,31 +234,30 @@ ollama_start <- function(
 ollama_stop <- function() {
   process <- .ollama_process_state$process
 
-  # no process to stop
   if (is.null(process)) {
     message(
-      paste0(
-        "This R session did not start an Ollama process. ",
-        "No process was stopped."
-      )
+      "This R session did not start an Ollama process. ",
+      "No process was stopped."
     )
-
     return(invisible(FALSE))
   }
 
-  # kill the process
   if (process$is_alive()) {
     process$kill()
     process$wait(timeout = 5000)
   }
 
-  # reset the active process to null
+  if (process$is_alive()) {
+    stop(
+      "The Ollama process could not be stopped. ",
+      "Its process handle has been retained.",
+      call. = FALSE
+    )
+  }
+
   .ollama_process_state$process <- NULL
 
-  message(
-    "The Ollama process started by this R session was stopped."
-  )
-
+  message("The Ollama process started by this R session was stopped.")
   invisible(TRUE)
 }
 

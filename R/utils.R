@@ -10,10 +10,31 @@
 }
 
 # Helper to run a system command with processx
-run_system_command <- function(command, args = character()) {
+run_system_command <- function(
+  command,
+  args = character(),
+  timeout = 30
+) {
+  if (!is_one_string(command)) {
+    stop(
+      "`command` must be one nonempty character value.",
+      call. = FALSE
+    )
+  }
+
+  if (!is.character(args) || anyNA(args)) {
+    stop(
+      "`args` must be a character vector without missing values.",
+      call. = FALSE
+    )
+  }
+
+  timeout <- validate_positive_number(timeout, "timeout")
+
   result <- processx::run(
     command = command,
     args = args,
+    timeout = timeout,
     error_on_status = FALSE,
     echo = FALSE
   )
@@ -28,25 +49,31 @@ run_system_command <- function(command, args = character()) {
 }
 
 # take a byte amount as an input and manipulate it through hierarchies
+# Mostly for benchmarking
 format_bytes <- function(bytes) {
-  if (length(bytes) != 1L || is.na(bytes)) {
+  valid <- is.numeric(bytes) &&
+    length(bytes) == 1L &&
+    !is.na(bytes) &&
+    is.finite(bytes) &&
+    bytes >= 0
+
+  if (!valid) {
     return(NA_character_)
   }
 
   units <- c("B", "KB", "MB", "GB", "TB")
   value <- as.numeric(bytes)
-  unit_position <- 1L
+  position <- 1L
 
-  # divide it out, check if it makes sense yet, if not, divide it out again
-  while (value >= 1024 && unit_position < length(units)) {
+  while (value >= 1024 && position < length(units)) {
     value <- value / 1024
-    unit_position <- unit_position + 1L
+    position <- position + 1L
   }
 
   paste0(
     format(round(value, 1), trim = TRUE),
     " ",
-    units[[unit_position]]
+    units[[position]]
   )
 }
 

@@ -75,27 +75,60 @@ validate_local_ollama_url <- function(base_url) {
 
 # check that config is vpdllm_config class (therefore created with ollama_config())
 validate_config <- function(config) {
-  if (!inherits(config, "vpdllm_config")) {
+  if (!is.list(config) || !inherits(config, "vpdllm_config")) {
     stop(
       "`config` must be created with `ollama_config()`.",
       call. = FALSE
     )
   }
 
+  required <- c(
+    "base_url",
+    "request_timeout",
+    "download_timeout"
+  )
+
+  missing_fields <- setdiff(required, names(config))
+
+  if (length(missing_fields) > 0L) {
+    stop(
+      "`config` is missing: ",
+      paste(missing_fields, collapse = ", "),
+      ".",
+      call. = FALSE
+    )
+  }
+
   config$base_url <- validate_local_ollama_url(config$base_url)
+
+  config$request_timeout <- validate_positive_number(
+    config$request_timeout,
+    "request_timeout"
+  )
+
+  config$download_timeout <- validate_positive_number(
+    config$download_timeout,
+    "download_timeout"
+  )
 
   config
 }
 
 
 # Validation helper to check if ollama was killed
-# validation that the process was killed
 validate_process_kill_result <- function(
   result,
   acceptable_statuses = c(0L, 1L),
   description = "process termination"
 ) {
-  if (!is.list(result) || is.null(result$status)) {
+  valid_status <- is.list(result) &&
+    is.numeric(result$status) &&
+    length(result$status) == 1L &&
+    !is.na(result$status) &&
+    is.finite(result$status) &&
+    result$status == floor(result$status)
+
+  if (!valid_status) {
     stop(
       "An invalid system-command result was provided.",
       call. = FALSE
@@ -103,24 +136,26 @@ validate_process_kill_result <- function(
   }
 
   if (!result$status %in% acceptable_statuses) {
+    output_text <- function(x) {
+      if (is.null(x)) {
+        return("")
+      }
+
+      x <- as.character(x)
+      x <- x[!is.na(x)]
+      trimws(paste(x, collapse = "\n"))
+    }
+
+    stderr <- output_text(result$stderr)
+    stdout <- output_text(result$stdout)
+
     stop(
-      paste0(
-        "A problem occurred during ",
-        description,
-        ".\n",
-        "Exit status: ",
-        result$status,
-        if (nzchar(result$stderr)) {
-          paste0("\nError output:\n", trimws(result$stderr))
-        } else {
-          ""
-        },
-        if (nzchar(result$stdout)) {
-          paste0("\nStandard output:\n", trimws(result$stdout))
-        } else {
-          ""
-        }
-      ),
+      "A problem occurred during ",
+      description,
+      ".\nExit status: ",
+      result$status,
+      if (nzchar(stderr)) paste0("\nError output:\n", stderr) else "",
+      if (nzchar(stdout)) paste0("\nStandard output:\n", stdout) else "",
       call. = FALSE
     )
   }
@@ -181,19 +216,20 @@ validate_data_frame <- function(data) {
 
 validate_named_character <- function(x, argument_name) {
   valid <- is.character(x) &&
-    !is.null(names(x)) &&
     length(x) > 0L &&
+    !is.null(names(x)) &&
     !anyNA(x) &&
     !anyNA(names(x)) &&
-    all(nzchar(names(x))) &&
-    all(nzchar(x)) &&
+    all(nzchar(trimws(x))) &&
+    all(nzchar(trimws(names(x)))) &&
     !anyDuplicated(names(x))
 
   if (!valid) {
     stop(
       "`",
       argument_name,
-      "` must be a named character vector with unique names.",
+      "` must be a named character vector with unique, ",
+      "nonmissing, nonempty names and values.",
       call. = FALSE
     )
   }
@@ -208,6 +244,8 @@ resolve_one_column <- function(
   argument_name,
   optional = FALSE
 ) {
+  validate_data_frame(data)
+
   if (rlang::quo_is_null(column_quo)) {
     if (isTRUE(optional)) {
       return(NULL)
@@ -236,5 +274,5 @@ resolve_one_column <- function(
     )
   }
 
-  names(selected)[[1]]
+  names(data)[[unname(selected[[1]])]]
 }

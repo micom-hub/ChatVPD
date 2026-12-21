@@ -1,51 +1,4 @@
-default_missing_codes <- function() {
-  c(
-    "",
-    "NA",
-    "N/A",
-    "NULL",
-    "NONE",
-    "NOT PROVIDED",
-    "NO INFO PROVIDED"
-  )
-}
-
-
-default_unknown_codes <- function() {
-  c(
-    "U",
-    "UNK",
-    "UNKNOWN",
-    "UNABLE TO RECALL",
-    "DOESN'T REMEMBER",
-    "DOES NOT REMEMBER"
-  )
-}
-
-
-default_yes_codes <- function() {
-  c(
-    "Y",
-    "YES",
-    "TRUE",
-    "T",
-    "1",
-    "CHECKED"
-  )
-}
-
-
-default_no_codes <- function() {
-  c(
-    "N",
-    "NO",
-    "FALSE",
-    "F",
-    "0",
-    "NOTTRAVEL"
-  )
-}
-
+# Helpers to normalize fields and responses
 
 is_missing_text_scalar <- function(x) {
   if (is.null(x) || length(x) == 0L) {
@@ -75,112 +28,190 @@ is_missing_text_scalar <- function(x) {
 
 normalize_text_value <- function(
   value,
-  missing_codes = default_missing_codes()
+  missing_codes = character()
 ) {
-  if (length(value) == 0L || is.null(value) || is.na(value[[1]])) {
+  if (!is.character(missing_codes) || anyNA(missing_codes)) {
+    stop(
+      "`missing_codes` must be a character vector without missing values.",
+      call. = FALSE
+    )
+  }
+
+  if (is.null(value) || length(value) == 0L) {
     return(NA_character_)
   }
 
-  value <- trimws(as.character(value[[1]]))
+  if (
+    length(value) != 1L ||
+      !is.atomic(value) ||
+      !is.null(dim(value))
+  ) {
+    stop(
+      "`value` must be one atomic source value.",
+      call. = FALSE
+    )
+  }
+
+  if (is.na(value)) {
+    return(NA_character_)
+  }
+
+  value <- trimws(as.character(value))
 
   if (!nzchar(value)) {
     return(NA_character_)
   }
 
-  if (toupper(value) %in% toupper(missing_codes)) {
+  codes <- toupper(trimws(missing_codes))
+
+  if (toupper(value) %in% codes) {
     return(NA_character_)
   }
 
   value
 }
 
-
+# Supply with what counts as yes, no, unknown, or missing
+#
 normalize_yes_no_unknown <- function(
   value,
-  yes_codes = default_yes_codes(),
-  no_codes = default_no_codes(),
-  unknown_codes = default_unknown_codes(),
-  missing_codes = default_missing_codes()
+  yes_codes = character(),
+  no_codes = character(),
+  unknown_codes = character(),
+  missing_codes = character()
 ) {
+  code_sets <- list(
+    yes = yes_codes,
+    no = no_codes,
+    unknown = unknown_codes,
+    missing = missing_codes
+  )
+
+  for (code_name in names(code_sets)) {
+    codes <- code_sets[[code_name]]
+
+    if (!is.character(codes) || anyNA(codes)) {
+      stop(
+        "`",
+        code_name,
+        "_codes` must be a character vector without missing values.",
+        call. = FALSE
+      )
+    }
+
+    code_sets[[code_name]] <- unique(toupper(trimws(codes)))
+  }
+
+  # Blank text is always missing. Do not allow another category to claim it.
+  if (
+    any(vapply(
+      code_sets[c("yes", "no", "unknown")],
+      function(x) any(!nzchar(x)),
+      logical(1)
+    ))
+  ) {
+    stop(
+      "Yes, no, and unknown code sets cannot contain blank values.",
+      call. = FALSE
+    )
+  }
+
+  all_codes <- unlist(code_sets, use.names = FALSE)
+
+  if (anyDuplicated(all_codes)) {
+    stop(
+      "Configured code sets must not overlap.",
+      call. = FALSE
+    )
+  }
+
   value <- normalize_text_value(
     value,
-    missing_codes = missing_codes
+    missing_codes = code_sets$missing
   )
 
   if (is.na(value)) {
     return("missing")
   }
 
-  normalized <- toupper(trimws(value))
+  value <- toupper(value)
 
-  if (normalized %in% toupper(yes_codes)) {
+  if (value %in% code_sets$yes) {
     return("yes")
   }
 
-  if (normalized %in% toupper(no_codes)) {
+  if (value %in% code_sets$no) {
     return("no")
   }
 
-  if (normalized %in% toupper(unknown_codes)) {
+  if (value %in% code_sets$unknown) {
     return("unknown")
   }
 
   "unrecognized"
 }
 
+
 # =========================================================================
 # Safe row-value access
 # =========================================================================
 
-row_value <- function(row, column_name) {
-  if (
-    is.null(column_name) ||
-      !column_name %in% names(row)
-  ) {
+row_value <- function(
+  row,
+  column_name,
+  missing_codes = character()
+) {
+  validate_data_frame(row)
+
+  if (nrow(row) != 1L) {
+    stop(
+      "`row` must contain exactly one row.",
+      call. = FALSE
+    )
+  }
+
+  if (is.null(column_name)) {
+    return(NA_character_)
+  }
+
+  if (!is_one_string(column_name)) {
+    stop(
+      "`column_name` must be NULL or one nonempty character value.",
+      call. = FALSE
+    )
+  }
+
+  if (!column_name %in% names(row)) {
     return(NA_character_)
   }
 
   normalize_text_value(
-    row[[column_name]]
+    row[[column_name]],
+    missing_codes = missing_codes
   )
 }
 
-# return compact null list but also emptiness could be valid "no-exposure" data
+# Remove explicit NULLs, preserve missing/empty
 compact_nulls <- function(x) {
   if (!is.list(x)) {
     return(x)
   }
 
-  cleaned <- lapply(
-    x,
-    compact_nulls
-  )
+  if (is.data.frame(x)) {
+    stop(
+      "`compact_nulls()` expects nested lists, not data frames.",
+      call. = FALSE
+    )
+  }
 
-  keep <- vapply(
-    cleaned,
-    function(value) {
-      if (is.null(value)) {
-        return(FALSE)
-      }
+  cleaned <- lapply(x, compact_nulls)
 
-      # Preserve empty lists and vectors. In JSON, these may represent valid
-      # empty collections such as no explicit events or no affirmative foods.
-      if (length(value) == 0L) {
-        return(TRUE)
-      }
+  # Unnamed lists represent arrays; preserve their positions.
+  if (is.null(names(x))) {
+    return(cleaned)
+  }
 
-      if (
-        is.character(value) &&
-          length(value) == 1L &&
-          is.na(value)
-      ) {
-        return(FALSE)
-      }
-
-      TRUE
-    },
-    FUN.VALUE = logical(1)
-  )
+  keep <- !vapply(cleaned, is.null, logical(1))
 
   cleaned[keep]
 }
@@ -240,7 +271,7 @@ parse_source_date <- function(value) {
 # Sometimes they don't start at 0 and sometimes they skip vals
 parse_indexed_values <- function(
   value,
-  missing_codes = default_missing_codes()
+  missing_codes = character()
 ) {
   empty_result <- tibble::tibble(
     source_index = integer(),
@@ -257,303 +288,72 @@ parse_indexed_values <- function(
     return(empty_result)
   }
 
-  # Match numeric MDSS index markers such as [0], [1], and [12].
-  marker_locations <- gregexpr(
-    pattern = "\\[[0-9]+\\]",
-    text = value,
+  locations <- gregexpr(
+    "\\[[0-9]+\\]",
+    value,
     perl = TRUE
   )[[1]]
 
-  # gregexpr() returns -1 when there are no matching markers.
-  has_markers <- !(length(marker_locations) == 1L &&
-    identical(marker_locations[[1]], -1L))
-
-  if (!has_markers) {
-    return(
-      tibble::tibble(
-        source_index = 0L,
-        value = value,
-        was_indexed = FALSE
-      )
-    )
+  if (length(locations) == 1L && locations[[1]] == -1L) {
+    return(tibble::tibble(
+      source_index = 0L,
+      value = value,
+      was_indexed = FALSE
+    ))
   }
 
-  marker_lengths <- attr(
-    marker_locations,
-    "match.length"
-  )
+  prefix <- substr(value, 1L, locations[[1]] - 1L)
 
-  marker_text <- regmatches(
-    value,
-    list(marker_locations)
-  )[[1]]
-
-  # Extract only the digits captured between the brackets.
-  #
-  # This is safer than deleting bracket characters with gsub() and then
-  # coercing whatever remains.
-  index_text <- sub(
-    pattern = "^\\[([0-9]+)\\]$",
-    replacement = "\\1",
-    x = marker_text,
-    perl = TRUE
-  )
-
-  source_indices <- suppressWarnings(
-    as.integer(index_text)
-  )
-
-  if (anyNA(source_indices)) {
-    invalid_markers <- marker_text[
-      is.na(source_indices)
-    ]
-
+  if (nzchar(trimws(prefix))) {
     stop(
-      paste0(
-        "An indexed MDSS cell contains markers that could not be parsed ",
-        "as integers.\n",
-        "Cell value: ",
-        value,
-        "\n",
-        "Invalid markers: ",
-        paste(
-          invalid_markers,
-          collapse = ", "
-        )
-      ),
+      "Indexed source text contains content before the first index marker.",
       call. = FALSE
     )
   }
 
-  if (anyDuplicated(source_indices)) {
-    duplicated_indices <- unique(
-      source_indices[
-        duplicated(source_indices)
-      ]
-    )
+  marker_lengths <- attr(locations, "match.length")
+  marker_text <- regmatches(value, list(locations))[[1]]
 
+  indexes <- suppressWarnings(as.integer(
+    sub("^\\[([0-9]+)\\]$", "\\1", marker_text)
+  ))
+
+  if (anyNA(indexes)) {
     stop(
-      paste0(
-        "An indexed MDSS cell contains duplicated source indexes.\n",
-        "Cell value: ",
-        value,
-        "\n",
-        "Duplicated indexes: ",
-        paste(
-          duplicated_indices,
-          collapse = ", "
-        )
-      ),
+      "A source index is outside the supported integer range.",
       call. = FALSE
     )
   }
 
-  # Values begin immediately after each marker.
-  value_starts <- marker_locations +
-    marker_lengths
-
-  # Each value ends immediately before the next marker. The final value ends
-  # at the end of the source string.
-  value_ends <- c(
-    marker_locations[-1L] - 1L,
-    nchar(value)
-  )
-
-  parsed_values <- mapply(
-    FUN = function(start, end) {
-      substr(
-        value,
-        start = start,
-        stop = end
-      )
-    },
-    start = value_starts,
-    end = value_ends,
-    USE.NAMES = FALSE
-  )
-
-  parsed_values <- trimws(
-    parsed_values
-  )
-
-  keep <- !is.na(parsed_values) &
-    nzchar(parsed_values) &
-    !toupper(parsed_values) %in%
-      toupper(missing_codes)
-
-  tibble::tibble(
-    source_index = source_indices[keep],
-    value = parsed_values[keep],
-    was_indexed = rep(
-      TRUE,
-      sum(keep)
+  if (anyDuplicated(indexes)) {
+    stop(
+      "An indexed source cell contains duplicated source indexes.",
+      call. = FALSE
     )
-  )
-}
+  }
 
-# =========================================================================
-# Indexed multi-value parsing
-# =========================================================================
+  starts <- locations + marker_lengths
+  ends <- c(locations[-1L] - 1L, nchar(value))
 
-# MDSS cells may contain:
-#
-#   [0]Taco Bell[1]Jimmy John's
-#
-# or:
-#
-#   [1]07/01/2026[2]07/03/2026
-#
-# Sometimes they don't start at 0 and sometimes they skip vals
-parse_indexed_values <- function(
-  value,
-  missing_codes = default_missing_codes()
-) {
-  empty_result <- tibble::tibble(
-    source_index = integer(),
-    value = character(),
-    was_indexed = logical()
+  values <- vapply(
+    seq_along(starts),
+    function(i) substr(value, starts[[i]], ends[[i]]),
+    character(1)
   )
 
-  value <- normalize_text_value(
-    value,
+  values <- vapply(
+    values,
+    normalize_text_value,
+    character(1),
     missing_codes = missing_codes
   )
 
-  if (is.na(value)) {
-    return(empty_result)
-  }
-
-  # Match numeric MDSS index markers such as [0], [1], and [12].
-  marker_locations <- gregexpr(
-    pattern = "\\[[0-9]+\\]",
-    text = value,
-    perl = TRUE
-  )[[1]]
-
-  # gregexpr() returns -1 when there are no matching markers.
-  has_markers <- !(length(marker_locations) == 1L &&
-    identical(marker_locations[[1]], -1L))
-
-  if (!has_markers) {
-    return(
-      tibble::tibble(
-        source_index = 0L,
-        value = value,
-        was_indexed = FALSE
-      )
-    )
-  }
-
-  marker_lengths <- attr(
-    marker_locations,
-    "match.length"
-  )
-
-  marker_text <- regmatches(
-    value,
-    list(marker_locations)
-  )[[1]]
-
-  # Extract only the digits captured between the brackets.
-  #
-  # This is safer than deleting bracket characters with gsub() and then
-  # coercing whatever remains.
-  index_text <- sub(
-    pattern = "^\\[([0-9]+)\\]$",
-    replacement = "\\1",
-    x = marker_text,
-    perl = TRUE
-  )
-
-  source_indices <- suppressWarnings(
-    as.integer(index_text)
-  )
-
-  if (anyNA(source_indices)) {
-    invalid_markers <- marker_text[
-      is.na(source_indices)
-    ]
-
-    stop(
-      paste0(
-        "An indexed MDSS cell contains markers that could not be parsed ",
-        "as integers.\n",
-        "Cell value: ",
-        value,
-        "\n",
-        "Invalid markers: ",
-        paste(
-          invalid_markers,
-          collapse = ", "
-        )
-      ),
-      call. = FALSE
-    )
-  }
-
-  if (anyDuplicated(source_indices)) {
-    duplicated_indices <- unique(
-      source_indices[
-        duplicated(source_indices)
-      ]
-    )
-
-    stop(
-      paste0(
-        "An indexed MDSS cell contains duplicated source indexes.\n",
-        "Cell value: ",
-        value,
-        "\n",
-        "Duplicated indexes: ",
-        paste(
-          duplicated_indices,
-          collapse = ", "
-        )
-      ),
-      call. = FALSE
-    )
-  }
-
-  # Values begin immediately after each marker.
-  value_starts <- marker_locations +
-    marker_lengths
-
-  # Each value ends immediately before the next marker. The final value ends
-  # at the end of the source string.
-  value_ends <- c(
-    marker_locations[-1L] - 1L,
-    nchar(value)
-  )
-
-  parsed_values <- mapply(
-    FUN = function(start, end) {
-      substr(
-        value,
-        start = start,
-        stop = end
-      )
-    },
-    start = value_starts,
-    end = value_ends,
-    USE.NAMES = FALSE
-  )
-
-  parsed_values <- trimws(
-    parsed_values
-  )
-
-  keep <- !is.na(parsed_values) &
-    nzchar(parsed_values) &
-    !toupper(parsed_values) %in%
-      toupper(missing_codes)
+  keep <- !is.na(values)
 
   tibble::tibble(
-    source_index = source_indices[keep],
-    value = parsed_values[keep],
-    was_indexed = rep(
-      TRUE,
-      sum(keep)
-    )
+    source_index = indexes[keep],
+    value = unname(values[keep]),
+    was_indexed = rep(TRUE, sum(keep))
   )
 }
 
@@ -742,8 +542,11 @@ source_reference <- function(
   source_index = NULL,
   role = NULL
 ) {
-  if (is_missing_text_scalar(column)) {
-    return(NULL)
+  if (!is_one_string(column)) {
+    stop(
+      "`column` must be one nonempty character value.",
+      call. = FALSE
+    )
   }
 
   if (is_missing_text_scalar(parsed_value)) {
@@ -751,33 +554,54 @@ source_reference <- function(
   }
 
   reference <- list(
-    column = as.character(column),
+    column = column,
     parsed_value = as.character(parsed_value)
   )
 
-  # Preserve the complete original cell. For an indexed MDSS field, this
-  # may be something such as:
-  #
-  #   [0]Taco Bell[1]Jimmy Johns
-  #
-  # while parsed_value is only the value associated with this event.
-  if (!is_missing_text_scalar(source_cell_value)) {
-    reference[["source_cell_value"]] <-
-      as.character(source_cell_value)
+  if (!is.null(source_cell_value)) {
+    if (
+      length(source_cell_value) != 1L ||
+        !is.atomic(source_cell_value) ||
+        !is.null(dim(source_cell_value))
+    ) {
+      stop(
+        "`source_cell_value` must be one atomic value or NULL.",
+        call. = FALSE
+      )
+    }
+
+    reference$source_cell_value <- as.character(source_cell_value)
   }
 
-  if (
-    !is.null(source_index) &&
+  if (!is.null(source_index)) {
+    valid_index <- is.numeric(source_index) &&
       length(source_index) == 1L &&
-      !is.na(source_index)
-  ) {
-    reference[["source_index"]] <-
-      as.integer(source_index)
+      !is.na(source_index) &&
+      is.finite(source_index) &&
+      source_index >= 0 &&
+      source_index == floor(source_index) &&
+      source_index <= .Machine$integer.max
+
+    if (!valid_index) {
+      stop(
+        "`source_index` must be a nonnegative whole number ",
+        "within the supported integer range.",
+        call. = FALSE
+      )
+    }
+
+    reference$source_index <- as.integer(source_index)
   }
 
-  if (!is_missing_text_scalar(role)) {
-    reference[["role"]] <-
-      as.character(role)
+  if (!is.null(role)) {
+    if (!is_one_string(role)) {
+      stop(
+        "`role` must be NULL or one nonempty character value.",
+        call. = FALSE
+      )
+    }
+
+    reference$role <- role
   }
 
   reference

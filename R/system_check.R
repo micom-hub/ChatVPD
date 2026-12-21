@@ -4,23 +4,33 @@ system_check <- function(
   config = ollama_config(),
   print_result = TRUE
 ) {
-  # First check the current status
   config <- validate_config(config)
-  status <- ollama_status(config)
 
-  # If api is reachable, print a model list, otherwise, empty
-  models <- if (status$reachable) {
-    tryCatch(
+  if (
+    !is.logical(print_result) ||
+      length(print_result) != 1L ||
+      is.na(print_result)
+  ) {
+    stop(
+      "`print_result` must be TRUE or FALSE.",
+      call. = FALSE
+    )
+  }
+
+  status <- ollama_status(config)
+  models <- data.frame()
+  model_error <- NULL
+
+  if (status$reachable) {
+    models <- tryCatch(
       ollama_model_list(config),
       error = function(error) {
+        model_error <<- conditionMessage(error)
         data.frame()
       }
     )
-  } else {
-    data.frame()
   }
 
-  #  diagnostic list
   result <- list(
     checked_at = Sys.time(),
     r_version = as.character(getRversion()),
@@ -30,21 +40,24 @@ system_check <- function(
     ollama_reachable = status$reachable,
     ollama_version = status$version,
     ollama_address = status$base_url,
-    model_count = nrow(models),
+    status_error = status$error,
+    model_count = if (!is.null(model_error)) NA_integer_ else nrow(models),
+    model_error = model_error,
     models = models,
-    ready = status$reachable && nrow(models) > 0L
+    ready = status$reachable &&
+      is.null(model_error) &&
+      nrow(models) > 0L
   )
 
-  if (isTRUE(print_result)) {
+  if (print_result) {
     print(result)
   }
 
-  # return the result invisibly to allow other funcs to do system checks
   invisible(result)
 }
 
 # prettier way to show results and try to provide user guidance
-print.system_check <- function(x = system_check(print_result = F)) {
+print.system_check <- function(x, ...) {
   # Print off the results diagnostics -----
   cat("Local LLM system check\n")
   cat("======================\n")

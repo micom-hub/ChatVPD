@@ -6,25 +6,26 @@ ollama_api_url <- function(
   path,
   config = ollama_config()
 ) {
-  # Validate inputs
-
-  # check that the fresh config is valid
   config <- validate_config(config)
 
-  valid_path <- is.character(path) &&
-    length(path) == 1L &&
-    !is.na(path) &&
-    nzchar(path)
-
-  if (!valid_path) {
+  if (!is_one_string(path)) {
     stop(
       "`path` must be one nonempty character value.",
       call. = FALSE
     )
   }
 
+  path <- trimws(path)
+
   if (!startsWith(path, "/")) {
     path <- paste0("/", path)
+  }
+
+  if (!grepl("^/api/[A-Za-z0-9_/-]+$", path)) {
+    stop(
+      "`path` must identify an Ollama API endpoint, such as /api/tags.",
+      call. = FALSE
+    )
   }
 
   paste0(config$base_url, path)
@@ -37,75 +38,65 @@ ollama_api_request <- function(
   config = ollama_config(),
   timeout = NULL
 ) {
-  # Handling inputs ------
   config <- validate_config(config)
   method <- match.arg(method)
 
-  # grab defaults from config object
   if (is.null(timeout)) {
     timeout <- config$request_timeout
-  } else {
-    timeout <- validate_positive_number(timeout, "timeout")
   }
 
-  # get url from config url + path
-  url <- ollama_api_url(path, config)
+  timeout <- validate_positive_number(timeout, "timeout")
 
-  # HTTP request config ------
-  request <- httr2::request(url)
-  # tell request if it is GET, POST, or DELETE
+  request <- httr2::request(ollama_api_url(path, config))
   request <- httr2::req_method(request, method)
-  # add timeout
-  request <- httr2::req_timeout(
-    request,
-    seconds = timeout
-  )
-  # Disallow any kind of HTTP proxy as a safeguard against local traffic going anywhere else, this might be too strict depending on how org proxys work
+  request <- httr2::req_timeout(request, seconds = timeout)
+
   request <- httr2::req_options(
     request,
-    proxy = ""
+    proxy = "",
+    followlocation = FALSE
   )
 
-  # HTTR request body -----
   if (!is.null(body)) {
-    # body might be an R list, encode it as JSON
     request <- httr2::req_body_json(
       request,
       data = body,
       auto_unbox = TRUE
     )
   }
-  # prevent req_perform from throwing R errors
-  # we will catch them instead to extract info
+
   request <- httr2::req_error(
     request,
     is_error = function(response) FALSE
   )
 
-  # perform the request
   response <- httr2::req_perform(request)
+  status <- httr2::resp_status(response)
 
-  # if we errrored, extract status code and stop
-  if (httr2::resp_is_error(response)) {
-    status_code <- httr2::resp_status(response)
-
+  if (status < 200L || status >= 300L) {
     stop(
-      paste0(
-        "The local Ollama API returned HTTP status ",
-        status_code,
-        "."
-      ),
+      "The local Ollama API returned HTTP status ",
+      status,
+      ".",
       call. = FALSE
     )
   }
 
-  # if we didn't error, return the response
-  return(response)
+  response
 }
 
 ollama_api_json <- function(response, simplify = FALSE) {
-  httr2::resp_body_json(
+  body <- httr2::resp_body_json(
     response,
     simplifyVector = simplify
   )
+
+  if (is.list(body) && "error" %in% names(body)) {
+    stop(
+      "The local Ollama API returned an error payload.",
+      call. = FALSE
+    )
+  }
+
+  body
 }

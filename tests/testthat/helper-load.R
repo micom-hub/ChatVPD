@@ -14,7 +14,10 @@ function_files <- c(
   "R/ollama_installation.R",
   "R/ollama_models.R",
   "R/ollama_service.R",
-  "R/system_check.R"
+  "R/system_check.R",
+  "R/extraction_helpers.R",
+  "R/extraction_configs/hospital_notes.R",
+  "R/extraction_configs/transmission.R"
 )
 
 file_paths <- file.path(project_root, function_files)

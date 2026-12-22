@@ -8,6 +8,7 @@ function_files <- c(
   "R/utils.R",
   "R/validation.R",
   "R/source_normalization.R",
+  "R/extraction_helpers.R",
 
   # Local Ollama infrastructure
   "R/config.R",
@@ -15,7 +16,11 @@ function_files <- c(
   "R/ollama_installation.R",
   "R/ollama_models.R",
   "R/ollama_service.R",
-  "R/system_check.R"
+  "R/system_check.R",
+
+  # Extraction operations
+  "R/extraction_configs/hospital_notes.R",
+  "R/extraction_configs/transmission.R"
 )
 
 missing_files <- function_files[!file.exists(function_files)]

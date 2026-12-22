@@ -26,5 +26,5 @@ testthat::test_dir(
   reporter = "summary"
 )
 
-# Can run this after
+# Can run this after to disable for future testing
 Sys.unsetenv("CHATVPD_TEST_OLLAMA")

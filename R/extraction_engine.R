@@ -7,7 +7,20 @@
 # -------------------------------------------------------------------------
 
 chatvpd_output_structure <- function(configs) {
-  fields <- lapply(configs, function(config) {
+  if (
+    !is.list(configs) ||
+      length(configs) == 0L ||
+      is.null(names(configs)) ||
+      anyNA(names(configs)) ||
+      anyDuplicated(names(configs))
+  ) {
+    stop(
+      "`configs` must be a nonempty named list of configurations.",
+      call. = FALSE
+    )
+  }
+
+  properties <- lapply(configs, function(config) {
     if (
       !identical(config$output$value_type, "text") ||
         !isTRUE(config$output$evidence_required)
@@ -19,34 +32,47 @@ chatvpd_output_structure <- function(configs) {
       )
     }
 
-    ellmer::type_object(
-      value = ellmer::type_string(
-        description = paste(
-          "The requested text extraction.",
-          "Use an empty string when no supported information is present."
-        )
-      ),
-
-      evidence = ellmer::type_array(
-        items = ellmer::type_object(
-          source = ellmer::type_string(
-            description = "An exact permitted input source name."
-          ),
-          quote = ellmer::type_string(
-            description = "An exact contiguous quotation from that source."
+    list(
+      type = "object",
+      properties = list(
+        value = list(
+          type = "string",
+          description = paste(
+            "The requested text extraction.",
+            "Use an empty string when no supported information is present."
           )
         ),
-        description = paste(
-          "Evidence supporting the value.",
-          "Use an empty array when value is empty."
+
+        evidence = list(
+          type = "array",
+          items = list(
+            type = "object",
+            properties = list(
+              source = list(
+                type = "string",
+                description = "An exact permitted source name."
+              ),
+              quote = list(
+                type = "string",
+                description = "An exact contiguous source quotation."
+              )
+            ),
+            required = list("source", "quote"),
+            additionalProperties = FALSE
+          )
         )
-      )
+      ),
+      required = list("value", "evidence"),
+      additionalProperties = FALSE
     )
   })
 
-  names(fields) <- names(configs)
-
-  do.call(ellmer::type_object, fields)
+  list(
+    type = "object",
+    properties = properties,
+    required = unname(as.list(names(configs))),
+    additionalProperties = FALSE
+  )
 }
 
 
@@ -104,7 +130,8 @@ chatvpd <- function(
   model,
   config = ollama_config(),
   max_tokens = 2048,
-  seed = 123
+  seed = 123,
+  timeout = 120
 ) {
   config <- validate_config(config)
   model <- validate_model_name(model)
@@ -113,8 +140,16 @@ chatvpd <- function(
     stop("`prompt` must be one nonempty string.", call. = FALSE)
   }
 
-  if (is.null(structure)) {
-    stop("`structure` must supply an ellmer output type.", call. = FALSE)
+  if (
+    !is.list(structure) ||
+      !identical(structure$type, "object") ||
+      !is.list(structure$properties) ||
+      length(structure$properties) == 0L
+  ) {
+    stop(
+      "`structure` must be a JSON schema describing an object.",
+      call. = FALSE
+    )
   }
 
   if (
@@ -133,9 +168,16 @@ chatvpd <- function(
   }
 
   max_tokens <- validate_positive_number(max_tokens, "max_tokens")
+  timeout <- validate_positive_number(timeout, "timeout")
 
-  if (max_tokens != floor(max_tokens)) {
-    stop("`max_tokens` must be a whole number.", call. = FALSE)
+  if (
+    max_tokens != floor(max_tokens) ||
+      max_tokens > .Machine$integer.max
+  ) {
+    stop(
+      "`max_tokens` must be a positive whole number within integer range.",
+      call. = FALSE
+    )
   }
 
   if (
@@ -144,26 +186,39 @@ chatvpd <- function(
       is.na(seed) ||
       !is.finite(seed) ||
       seed < 0 ||
-      seed != floor(seed)
+      seed != floor(seed) ||
+      seed > .Machine$integer.max
   ) {
-    stop("`seed` must be a nonnegative whole number.", call. = FALSE)
+    stop(
+      "`seed` must be a nonnegative whole number within integer range.",
+      call. = FALSE
+    )
   }
 
   sources <- chatvpd_prepare_sources(inputs)
 
-  if (all(vapply(sources, is.na, logical(1)))) {
-    return(list(
-      status = "no_input",
-      output = NULL,
-      error = NULL,
-      model = model,
-      elapsed_seconds = 0,
-      attempts = 0L
-    ))
-  }
+  result <- list(
+    status = "no_input",
+    output = NULL,
+    raw_output = NULL,
+    error = NULL,
+    model = model,
+    elapsed_seconds = 0,
+    attempts = 0L,
+    metadata = list(
+      temperature = 0,
+      seed = seed,
+      max_tokens = max_tokens,
+      timeout = timeout,
+      done = NULL,
+      done_reason = NULL,
+      prompt_eval_count = NULL,
+      eval_count = NULL
+    )
+  )
 
-  if (!requireNamespace("ellmer", quietly = TRUE)) {
-    stop("Install `ellmer` before running extraction.", call. = FALSE)
+  if (all(vapply(sources, is.na, logical(1)))) {
+    return(result)
   }
 
   user_prompt <- paste0(
@@ -178,48 +233,108 @@ chatvpd <- function(
   )
 
   started <- Sys.time()
+  result$attempts <- 1L
 
-  response <- tryCatch(
+  result <- tryCatch(
     {
-      # Fresh context for this request.
-      chat <- ellmer::chat_ollama(
-        base_url = config$base_url,
-        model = model,
-        system_prompt = prompt,
-        params = ellmer::params(
-          temperature = 0,
-          seed = seed,
-          max_tokens = max_tokens
+      response <- ollama_api_request(
+        path = "/api/chat",
+        method = "POST",
+        config = config,
+        timeout = timeout,
+        body = list(
+          model = model,
+          stream = FALSE,
+          format = structure,
+
+          messages = list(
+            list(role = "system", content = prompt),
+            list(role = "user", content = user_prompt)
+          ),
+
+          options = list(
+            temperature = 0,
+            seed = as.integer(seed),
+            num_predict = as.integer(max_tokens)
+          )
         )
       )
 
-      output <- chat$chat_structured(
-        user_prompt,
-        type = structure
+      body <- ollama_api_json(response, simplify = FALSE)
+
+      if (!is.list(body)) {
+        stop("Ollama returned an invalid response object.")
+      }
+
+      result$metadata$done <- body$done
+      result$metadata$done_reason <- body$done_reason
+      result$metadata$prompt_eval_count <- body$prompt_eval_count
+      result$metadata$eval_count <- body$eval_count
+
+      content <- if (is.list(body$message)) {
+        body$message$content
+      } else {
+        NULL
+      }
+
+      if (
+        !is.character(content) ||
+          length(content) != 1L ||
+          is.na(content)
+      ) {
+        stop("Ollama returned no valid generated content.")
+      }
+
+      result$raw_output <- content
+
+      # Preserve parseable output even when completion is rejected.
+      parsed <- tryCatch(
+        list(
+          valid = TRUE,
+          value = jsonlite::fromJSON(
+            content,
+            simplifyVector = FALSE
+          )
+        ),
+        error = function(error) {
+          list(valid = FALSE, value = NULL)
+        }
       )
 
-      list(
-        status = "success",
-        output = output,
-        error = NULL
-      )
+      result$output <- parsed$value
+
+      if (!isTRUE(body$done)) {
+        result$status <- "incomplete"
+        result$error <- "Ollama did not report completed generation."
+      } else if (!identical(body$done_reason, "stop")) {
+        result$status <- "incomplete"
+        result$error <- if (identical(body$done_reason, "length")) {
+          "Generation reached the output-token limit."
+        } else {
+          "Generation did not report a normal completion reason."
+        }
+      } else if (!parsed$valid) {
+        result$status <- "parse_error"
+        result$error <- "Generated content was not valid JSON."
+      } else {
+        result$status <- "success"
+      }
+
+      result
     },
+
     error = function(error) {
-      list(
-        status = "error",
-        output = NULL,
-        error = conditionMessage(error)
-      )
+      result$status <- "error"
+      result$error <- conditionMessage(error)
+      result
     }
   )
 
-  response$model <- model
-  response$elapsed_seconds <- as.numeric(
+  result$elapsed_seconds <- as.numeric(
     difftime(Sys.time(), started, units = "secs")
   )
-  response$attempts <- 1L
 
-  response
+  result
 }
 
 
@@ -266,10 +381,18 @@ chatvpd_run_row <- function(
   model,
   config = ollama_config(),
   max_tokens = 2048,
-  seed = 123
+  seed = 123,
+  timeout = 120
 ) {
   result <- chatvpd_result_template(row_plan)
+
   result$request$model <- model
+  result$request$metadata <- list()
+
+  # Parsed combined response and original generated text.
+  # These are audit/debugging fields, not accepted values.
+  result$combined_candidate <- NULL
+  result$raw_output <- NULL
 
   if (!row_plan$needs_request) {
     return(result)
@@ -301,20 +424,43 @@ chatvpd_run_row <- function(
     model = model,
     config = config,
     max_tokens = max_tokens,
-    seed = seed
+    seed = seed,
+    timeout = timeout
   )
 
   result$request$attempts <- response$attempts
   result$request$elapsed_seconds <- response$elapsed_seconds
 
+  result$request$metadata <- if (is.null(response$metadata)) {
+    list()
+  } else {
+    response$metadata
+  }
+
+  result$combined_candidate <- response$output
+  result$raw_output <- response$raw_output
+
   if (!identical(response$status, "success")) {
     for (name in active_names) {
-      result$extractions[[name]]$status <- response$status
-      result$extractions[[name]]$issues <- if (is.null(response$error)) {
+      entry <- result$extractions[[name]]
+
+      # Preserve available concept output, but do not accept it.
+      if (
+        is.list(response$output) &&
+          !is.data.frame(response$output) &&
+          name %in% names(response$output)
+      ) {
+        entry$candidate <- response$output[[name]]
+      }
+
+      entry$status <- response$status
+      entry$issues <- if (is.null(response$error)) {
         character()
       } else {
         response$error
       }
+
+      result$extractions[[name]] <- entry
     }
 
     result$status <- response$status
@@ -323,7 +469,6 @@ chatvpd_run_row <- function(
 
   output <- response$output
 
-  # Reject malformed combined structure before validating its concepts.
   valid_container <- is.list(output) &&
     !is.data.frame(output) &&
     !is.null(names(output)) &&
@@ -333,8 +478,11 @@ chatvpd_run_row <- function(
   if (!valid_container) {
     for (name in active_names) {
       result$extractions[[name]]$status <- "validation_error"
-      result$extractions[[name]]$issues <-
-        "Combined output has missing, unexpected, or duplicate extraction keys."
+
+      result$extractions[[name]]$issues <- paste(
+        "Combined output has missing, unexpected,",
+        "or duplicate extraction keys."
+      )
     }
 
     result$status <- "validation_error"
@@ -360,6 +508,7 @@ chatvpd_run_row <- function(
     if (validation$valid) {
       entry$value <- candidate$value
       entry$evidence <- candidate$evidence
+
       entry$status <- if (is.na(candidate$value)) {
         "no_information"
       } else {

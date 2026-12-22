@@ -245,3 +245,172 @@ testthat::test_that("missing combined output keys are rejected", {
     )
   }
 })
+
+# Make a private copy of chatvpd() with synthetic transport functions.
+engine_with_response <- function(body, inspect_request = function(...) NULL) {
+  engine <- chatvpd
+  test_environment <- new.env(parent = environment(chatvpd))
+
+  test_environment$ollama_api_request <- function(...) {
+    inspect_request(...)
+    "synthetic-response"
+  }
+
+  test_environment$ollama_api_json <- function(...) {
+    body
+  }
+
+  environment(engine) <- test_environment
+  engine
+}
+
+
+testthat::test_that("native adapter sends schema and request controls", {
+  plan <- make_engine_plan()
+  captured <- NULL
+
+  engine <- engine_with_response(
+    body = list(
+      done = TRUE,
+      done_reason = "stop",
+      message = list(content = '{"example":"value"}'),
+      prompt_eval_count = 20L,
+      eval_count = 10L
+    ),
+
+    inspect_request = function(...) {
+      captured <<- list(...)
+    }
+  )
+
+  result <- engine(
+    inputs = list(comments = "Synthetic text."),
+    structure = chatvpd_output_structure(plan$configs),
+    prompt = "Extract supported information.",
+    model = "test-model",
+    timeout = 45,
+    max_tokens = 256
+  )
+
+  testthat::expect_identical(result$status, "success")
+  testthat::expect_identical(result$attempts, 1L)
+
+  testthat::expect_identical(captured$path, "/api/chat")
+  testthat::expect_identical(captured$method, "POST")
+  testthat::expect_equal(captured$timeout, 45)
+  testthat::expect_false(captured$body$stream)
+
+  testthat::expect_identical(
+    captured$body$format$type,
+    "object"
+  )
+
+  testthat::expect_equal(
+    captured$body$options$num_predict,
+    256
+  )
+
+  testthat::expect_identical(
+    result$metadata$done_reason,
+    "stop"
+  )
+})
+
+
+testthat::test_that("token-limit completion is rejected even with valid JSON", {
+  plan <- make_engine_plan()
+
+  engine <- engine_with_response(list(
+    done = TRUE,
+    done_reason = "length",
+    message = list(content = '{"example":"partial"}')
+  ))
+
+  result <- engine(
+    inputs = list(comments = "Synthetic text."),
+    structure = chatvpd_output_structure(plan$configs),
+    prompt = "Extract supported information.",
+    model = "test-model"
+  )
+
+  testthat::expect_identical(result$status, "incomplete")
+  testthat::expect_match(result$error, "token limit")
+  testthat::expect_identical(result$output$example, "partial")
+  testthat::expect_identical(
+    result$raw_output,
+    '{"example":"partial"}'
+  )
+})
+
+
+testthat::test_that("invalid generated JSON remains available for review", {
+  plan <- make_engine_plan()
+
+  engine <- engine_with_response(list(
+    done = TRUE,
+    done_reason = "stop",
+    message = list(content = '{"unfinished":')
+  ))
+
+  result <- engine(
+    inputs = list(comments = "Synthetic text."),
+    structure = chatvpd_output_structure(plan$configs),
+    prompt = "Extract supported information.",
+    model = "test-model"
+  )
+
+  testthat::expect_identical(result$status, "parse_error")
+  testthat::expect_null(result$output)
+  testthat::expect_identical(result$raw_output, '{"unfinished":')
+})
+
+
+testthat::test_that("incomplete row output never becomes an accepted value", {
+  plan <- make_engine_plan()
+
+  candidate <- list(
+    hospital_notes = list(
+      value = "Admission documented.",
+      evidence = list(list(
+        source = "comments",
+        quote = "was admitted"
+      ))
+    )
+  )
+
+  run_row <- row_runner_with_request(function(...) {
+    list(
+      status = "incomplete",
+      output = candidate,
+      raw_output = "Synthetic incomplete response",
+      error = "Generation reached the output-token limit.",
+      model = "test-model",
+      elapsed_seconds = 0.1,
+      attempts = 1L,
+      metadata = list(done_reason = "length")
+    )
+  })
+
+  result <- run_row(
+    plan$rows[[1]],
+    plan$configs,
+    model = "test-model"
+  )
+
+  testthat::expect_identical(result$status, "incomplete")
+
+  testthat::expect_identical(
+    result$extractions$hospital_notes$value,
+    NA_character_
+  )
+
+  testthat::expect_identical(
+    result$combined_candidate,
+    candidate
+  )
+
+  testthat::expect_identical(
+    result$request$metadata$done_reason,
+    "length"
+  )
+})

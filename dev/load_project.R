@@ -20,7 +20,8 @@ function_files <- c(
 
   # Extraction operations
   "R/extraction_configs/hospital_notes.R",
-  "R/extraction_configs/transmission.R"
+  "R/extraction_configs/transmission.R",
+  "R/extraction_engine.R"
 )
 
 missing_files <- function_files[!file.exists(function_files)]

@@ -17,7 +17,8 @@ function_files <- c(
   "R/system_check.R",
   "R/extraction_helpers.R",
   "R/extraction_configs/hospital_notes.R",
-  "R/extraction_configs/transmission.R"
+  "R/extraction_configs/transmission.R",
+  "R/extraction_engine.R"
 )
 
 file_paths <- file.path(project_root, function_files)

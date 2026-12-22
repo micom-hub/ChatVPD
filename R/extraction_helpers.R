@@ -28,7 +28,7 @@ chatvpd_extraction_names <- function() {
   )
 }
 
-
+# Takes an extraction name and gets its config
 chatvpd_extraction_config <- function(extraction) {
   if (!is_one_string(extraction)) {
     stop(
@@ -37,8 +37,7 @@ chatvpd_extraction_config <- function(extraction) {
     )
   }
 
-  # Each branch can eventually define its own preparation,
-  # output processing, and validation.
+  # Add here to make compatible names
   switch(
     extraction,
     hospital_notes = hospital_notes_config(),
@@ -58,7 +57,7 @@ chatvpd_extraction_config <- function(extraction) {
 # -------------------------------------------------------------------------
 # Vectorized input validation
 # -------------------------------------------------------------------------
-
+# Check that inputs looks right and is only supported names
 chatvpd_validate_inputs <- function(inputs) {
   if (
     !is.list(inputs) ||
@@ -123,7 +122,7 @@ chatvpd_validate_inputs <- function(inputs) {
 
 
 # -------------------------------------------------------------------------
-# Shared preparation and output validation
+# pre-preparation and output validation
 # -------------------------------------------------------------------------
 
 chatvpd_prepare_sources <- function(sources) {
@@ -241,11 +240,7 @@ chatvpd_validate_text_output <- function(output, sources) {
   )
 }
 
-
-# -------------------------------------------------------------------------
-# Combined row-level planning
-# -------------------------------------------------------------------------
-
+# Orchestration helper for a chatvpd extraction
 chatvpd_plan <- function(inputs, extractions) {
   row_count <- chatvpd_validate_inputs(inputs)
 
@@ -345,11 +340,7 @@ chatvpd_plan <- function(inputs, extractions) {
   )
 }
 
-
-# -------------------------------------------------------------------------
-# Per-row result template
-# -------------------------------------------------------------------------
-
+# build an empty result for one row corresponding to "the plan" to be filled
 chatvpd_result_template <- function(row_plan) {
   extractions <- lapply(row_plan$operations, function(operation) {
     list(
